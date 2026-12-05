@@ -66,14 +66,20 @@ jobs:
       # client/rust-toolchain.toml pins the toolchain (1.99.0); rustup
       # installs it on first use. The runner image ships rustup + a
       # stable toolchain.
+      # Per-package builds, on purpose: a single workspace build unifies
+      # features across members, and myna-hud's libadwaita v1_6 feature
+      # would raise myna-config's floor to libadwaita >= 1.6 — but Ubuntu
+      # 24.04 ships libadwaita 1.5, which myna-config (feature v1_5) is
+      # designed for (the upstream myna-config deb builds on noble the
+      # same per-package way). Round 1 of this workflow failed exactly
+      # there: libadwaita-sys demanded >= 1.6 under a unified build.
       - name: Build Rust client release binaries
         working-directory: client
         run: |
           rustup show
-          cargo build --release --locked \
-            --bin myna-config \
-            --bin myna-desktop \
-            --bin myna-testbed
+          cargo build --release --locked -p myna-config --bin myna-config
+          cargo build --release --locked -p myna-desktop --bin myna-desktop
+          cargo build --release --locked -p myna-cli --bin myna-testbed
 
       # myna-hud needs the gtk4-layer-shell C library (>= 1.0), which the
       # Ubuntu 24.04 archive does not carry (see client/myna-hud/Cargo.toml:
@@ -85,7 +91,7 @@ jobs:
         working-directory: client
         run: |
           sudo apt-get install -y --no-install-recommends libgtk4-layer-shell-dev || true
-          cargo build --release --locked --bin myna-hud
+          cargo build --release --locked -p myna-hud --bin myna-hud
 
       - name: Build the Python server wheel
         working-directory: server
