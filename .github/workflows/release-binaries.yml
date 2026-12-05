@@ -1,0 +1,153 @@
+# Fork release binaries (added by the turjaun985123 fork; not an upstream
+# workflow — upstream's own release.yml/release-publish.yml handle the
+# snap/PPA release train and are untouched).
+#
+# On a pushed `v*-fork.*` tag (or manual dispatch with an existing tag):
+# build the Rust client release binaries on ubuntu-24.04, build the Python
+# server wheel, package both as myna-<version>-linux-x86_64.tar.gz with
+# SHA256SUMS, and publish them as a GitHub Release on this fork.
+name: Release binaries (fork)
+
+on:
+  push:
+    tags: ["v*-fork.*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing tag to build and release (e.g. v0.3.3-fork.1)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build-release:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Resolve version
+        id: ver
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "tag=${{ inputs.tag }}" >> "$GITHUB_OUTPUT"
+          else
+            echo "tag=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ steps.ver.outputs.tag }}
+          fetch-depth: 0
+
+      # System build dependencies, taken from the project's own workshop
+      # SDK hooks (.workshop/pipewire/hooks/setup-base and
+      # .workshop/desktop/hooks/setup-base): PipeWire headers + libclang
+      # for pipewire-sys bindgen, GTK4/libadwaita/glib headers for
+      # myna-config and myna-hud, blueprint-compiler for myna-config's
+      # build.rs, gettext for the catalogues.
+      - name: Install system build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libpipewire-0.3-dev \
+            libclang-dev \
+            pkg-config \
+            libpulse-dev \
+            libgtk-4-dev \
+            libadwaita-1-dev \
+            libglib2.0-dev \
+            libglib2.0-dev-bin \
+            blueprint-compiler \
+            libepoxy-dev \
+            libegl-dev \
+            libgl1-mesa-dev \
+            gettext
+
+      # client/rust-toolchain.toml pins the toolchain (1.99.0); rustup
+      # installs it on first use. The runner image ships rustup + a
+      # stable toolchain.
+      - name: Build Rust client release binaries
+        working-directory: client
+        run: |
+          rustup show
+          cargo build --release --locked \
+            --bin myna-config \
+            --bin myna-desktop \
+            --bin myna-testbed
+
+      # myna-hud needs the gtk4-layer-shell C library (>= 1.0), which the
+      # Ubuntu 24.04 archive does not carry (see client/myna-hud/Cargo.toml:
+      # "Needs the C library at 1.0 or later, which noble's archive
+      # lacks"). Try it; ship it only if it actually built.
+      - name: Try building myna-hud (needs gtk4-layer-shell, absent on 24.04)
+        id: hud
+        continue-on-error: true
+        working-directory: client
+        run: |
+          sudo apt-get install -y --no-install-recommends libgtk4-layer-shell-dev || true
+          cargo build --release --locked --bin myna-hud
+
+      - name: Build the Python server wheel
+        working-directory: server
+        run: |
+          python3 -m pip install --user build
+          python3 -m build --wheel --outdir dist
+
+      - name: Package tarball + checksums
+        id: pkg
+        run: |
+          set -euo pipefail
+          VERSION="${{ steps.ver.outputs.tag }}"
+          VERSION="${VERSION#v}"
+          PKG="myna-${VERSION}-linux-x86_64"
+          mkdir -p "stage/${PKG}/bin" "stage/${PKG}/server" \
+                   "stage/${PKG}/share/glib-2.0/schemas"
+          for b in myna-config myna-desktop myna-testbed; do
+            install -m755 "client/target/release/${b}" "stage/${PKG}/bin/${b}"
+          done
+          if [ -x client/target/release/myna-hud ]; then
+            install -m755 client/target/release/myna-hud "stage/${PKG}/bin/myna-hud"
+            echo "myna-hud: built and included" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "myna-hud: NOT included (gtk4-layer-shell unavailable on ubuntu-24.04)" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          cp server/dist/*.whl "stage/${PKG}/server/"
+          install -m644 client/data/glib-2.0/schemas/com.canonical.Myna.Dictation.gschema.xml \
+            "stage/${PKG}/share/glib-2.0/schemas/"
+          cp README.md LICENSE "stage/${PKG}/"
+          tar -czf "${PKG}.tar.gz" -C stage "${PKG}"
+          sha256sum "${PKG}.tar.gz" > SHA256SUMS
+          cat SHA256SUMS
+          tar tzf "${PKG}.tar.gz"
+          echo "tarball=${PKG}.tar.gz" >> "$GITHUB_OUTPUT"
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.ver.outputs.tag }}
+          name: Myna ${{ steps.ver.outputs.tag }} (fork binaries)
+          body: |
+            Community fork build of Canonical's Myna — offline speech-to-text
+            for Ubuntu Desktop. Binaries built by GitHub Actions on
+            ubuntu-24.04 from tag `${{ steps.ver.outputs.tag }}`.
+
+            **Assets**
+            - `myna-*-linux-x86_64.tar.gz` — `myna-config` (Settings GUI),
+              `myna-desktop` (dictation daemon), `myna-testbed` (developer
+              testbed), the `myna-server` Python wheel, and the GSettings
+              schema. `myna-hud` is included only if it built (it needs
+              gtk4-layer-shell, which the Ubuntu 24.04 archive lacks).
+            - `SHA256SUMS` — sha256 of the tarball.
+
+            **Not included:** no `.deb` (the upstream deb build needs
+            sbuild chroots per Ubuntu series — see upstream's deb.yml) and
+            no snaps. Model weights are not bundled; the server downloads /
+            loads them per adapter at run time.
+
+            Dictation was not tested on a live desktop for this fork build.
+            See the README in the tarball (or the repo) for the full
+            how-to-use guide. AGPL-3.0-or-later; upstream:
+            https://github.com/canonical/myna
+          files: |
+            ${{ steps.pkg.outputs.tarball }}
+            SHA256SUMS
