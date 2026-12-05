@@ -50,7 +50,7 @@ the original upstream README follows unchanged after it.
 > derived by `dev/version.sh` from the last `vX.Y.Z` tag (the Cargo and
 > pyproject versions are `0.0.0` placeholders and are never bumped). The
 > fork release `v0.3.3-fork.1` is upstream `v0.3.3` plus the commits on
-> `main` since it (`0.3.3+git69` at build time).
+> `main` since it (a `0.3.3+git<N>` version string, per `dev/version.sh`).
 
 ### Install from this fork's Releases
 
